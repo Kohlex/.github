@@ -1,0 +1,73 @@
+name: Deploy Static Site to EC2
+
+on:
+  workflow_call:
+    inputs:
+      container_name:
+        required: true
+        type: string
+        description: 'Name of the Docker container (e.g., redline-web)'
+      port:
+        required: true
+        type: string
+        description: 'Port to expose the container on (e.g., 3004)'
+      web_dir:
+        required: false
+        type: string
+        default: 'web'
+        description: 'Directory containing Dockerfile and static files'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          cd ${{ inputs.web_dir }}
+          docker build -t ${{ inputs.container_name }}:latest .
+          docker save ${{ inputs.container_name }}:latest -o ${{ inputs.container_name }}.tar
+
+      - name: Transfer Docker image to EC2
+        uses: appleboy/scp-action@v0.1.5
+        with:
+          host: 52.203.207.103
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "${{ inputs.web_dir }}/${{ inputs.container_name }}.tar"
+          target: "/tmp"
+          strip_components: 1
+
+      - name: Deploy container on EC2
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: 52.203.207.103
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            echo "📦 Deploying ${{ inputs.container_name }} container"
+
+            # Load the Docker image
+            docker load -i /tmp/${{ inputs.container_name }}.tar
+            rm /tmp/${{ inputs.container_name }}.tar
+
+            # Stop and remove old container if exists
+            docker stop ${{ inputs.container_name }} || true
+            docker rm ${{ inputs.container_name }} || true
+
+            # Run new container
+            docker run -d \
+              --name ${{ inputs.container_name }} \
+              -p ${{ inputs.port }}:80 \
+              --restart unless-stopped \
+              ${{ inputs.container_name }}:latest
+
+            # Verify container is running
+            if docker ps | grep -q ${{ inputs.container_name }}; then
+              echo "✅ ${{ inputs.container_name }} deployed successfully on port ${{ inputs.port }}"
+            else
+              echo "❌ Failed to start ${{ inputs.container_name }}"
+              exit 1
+            fi
